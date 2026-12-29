@@ -1,4 +1,4 @@
-name: iOS Build
+name: JoyCon Color Studio iOS
 
 on:
   push:
@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
-    name: Build and test (iOS Simulator)
+  tests:
+    name: XCTest (iOS Simulator)
     runs-on: macos-26
     timeout-minutes: 45
 
@@ -38,6 +38,10 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
+      - name: Discover project, scheme, app target, and settings
+        id: metadata
+        run: python3 Scripts/ci-project-metadata.py
+
       - name: Find an available iPhone simulator
         id: simulator
         shell: bash
@@ -54,55 +58,128 @@ jobs:
           echo "udid=$DEVICE_ID" >> "$GITHUB_OUTPUT"
           echo "Usando simulador: $DEVICE_ID"
 
-      - name: Build for iOS Simulator
+      - name: Run XCTest
+        shell: bash
+        env:
+          CONTAINER_FLAG: ${{ steps.metadata.outputs.container_flag }}
+          CONTAINER_PATH: ${{ steps.metadata.outputs.container_path }}
+          SCHEME: ${{ steps.metadata.outputs.scheme }}
         run: |
           set -o pipefail
           xcodebuild \
-            -project JoyConColorStudio.xcodeproj \
-            -scheme JoyConColorStudio \
-            -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/JoyConDerivedData" \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Run unit tests
-        run: |
-          set -o pipefail
-          xcodebuild \
-            -project JoyConColorStudio.xcodeproj \
-            -scheme JoyConColorStudio \
+            "$CONTAINER_FLAG" "$CONTAINER_PATH" \
+            -scheme "$SCHEME" \
             -configuration Debug \
             -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
             -derivedDataPath "$RUNNER_TEMP/JoyConDerivedData" \
             -resultBundlePath "$RUNNER_TEMP/JoyConColorStudio.xcresult" \
             CODE_SIGNING_ALLOWED=NO \
-            test
+            test 2>&1 | tee "$RUNNER_TEMP/JoyConColorStudio-XCTest.log"
 
-      - name: Package simulator app
-        if: success()
-        run: |
-          APP_PATH="$RUNNER_TEMP/JoyConDerivedData/Build/Products/Debug-iphonesimulator/JoyConColorStudio.app"
-          test -d "$APP_PATH"
-          mkdir -p "$RUNNER_TEMP/artifacts"
-          ditto -c -k --sequesterRsrc --keepParent \
-            "$APP_PATH" \
-            "$RUNNER_TEMP/artifacts/JoyConColorStudio-iOS-Simulator.app.zip"
-
-      - name: Upload simulator app
-        if: success()
-        uses: actions/upload-artifact@v7
-        with:
-          name: JoyConColorStudio-iOS-Simulator
-          path: ${{ runner.temp }}/artifacts/JoyConColorStudio-iOS-Simulator.app.zip
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload XCTest result bundle
+      - name: Upload XCTest logs and results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: JoyConColorStudio-XCTest-Results
-          path: ${{ runner.temp }}/JoyConColorStudio.xcresult
+          name: JoyConColorStudio-XCTest-Diagnostics
+          path: |
+            ${{ runner.temp }}/JoyConColorStudio-XCTest.log
+            ${{ runner.temp }}/JoyConColorStudio.xcresult
           if-no-files-found: ignore
           retention-days: 7
+
+  build-ipa:
+    name: Unsigned iOS device IPA
+    needs: tests
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Show Xcode environment
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen version
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Discover project, scheme, app target, and settings
+        id: metadata
+        run: python3 Scripts/ci-project-metadata.py
+
+      - name: Build for physical iOS devices
+        shell: bash
+        env:
+          CONTAINER_FLAG: ${{ steps.metadata.outputs.container_flag }}
+          CONTAINER_PATH: ${{ steps.metadata.outputs.container_path }}
+          SCHEME: ${{ steps.metadata.outputs.scheme }}
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild \
+            "$CONTAINER_FLAG" "$CONTAINER_PATH" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build/ios-device-build.log
+
+      - name: Package and validate unsigned IPA
+        env:
+          APP_NAME: ${{ steps.metadata.outputs.app_name }}
+          BUNDLE_ID: ${{ steps.metadata.outputs.bundle_id }}
+          APP_VERSION: ${{ steps.metadata.outputs.app_version }}
+          BUILD_NUMBER: ${{ steps.metadata.outputs.build_number }}
+          DISCOVERED_SDKROOT: ${{ steps.metadata.outputs.sdkroot }}
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/$APP_NAME"
+          IPA_PATH="dist/JoyConColorStudio-unsigned.ipa"
+
+          test -d "$APP_PATH"
+          mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/
+          (
+            cd dist
+            /usr/bin/ditto -c -k --sequesterRsrc --keepParent \
+              Payload JoyConColorStudio-unsigned.ipa
+          )
+
+          python3 Scripts/validate-unsigned-ipa.py \
+            --app "$APP_PATH" \
+            --ipa "$IPA_PATH" \
+            --app-name "$APP_NAME" \
+            --bundle-id "$BUNDLE_ID" \
+            --version "$APP_VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --sdkroot "$DISCOVERED_SDKROOT"
+
+      - name: Upload iOS build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: JoyConColorStudio-iOS-Build-Log
+          path: build/ios-device-build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: JoyConColorStudio-unsigned-IPA
+          path: dist/JoyConColorStudio-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
