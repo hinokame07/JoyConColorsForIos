@@ -146,33 +146,38 @@ jobs:
           DISCOVERED_SDKROOT: ${{ steps.metadata.outputs.sdkroot }}
         run: |
           set -euo pipefail
-          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/$APP_NAME"
-          IPA_PATH="dist/JoyConColorStudio-unsigned.ipa"
+          {
+            set -euo pipefail
+            APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/$APP_NAME"
+            IPA_PATH="dist/JoyConColorStudio-unsigned.ipa"
 
-          test -d "$APP_PATH"
-          mkdir -p dist/Payload
-          cp -R "$APP_PATH" dist/Payload/
-          (
-            cd dist
-            /usr/bin/ditto -c -k --sequesterRsrc --keepParent \
-              Payload JoyConColorStudio-unsigned.ipa
-          )
+            test -d "$APP_PATH"
+            mkdir -p dist/Payload
+            cp -R "$APP_PATH" dist/Payload/
+            (
+              cd dist
+              /usr/bin/ditto -c -k --sequesterRsrc --keepParent \
+                Payload JoyConColorStudio-unsigned.ipa
+            )
 
-          python3 Scripts/validate-unsigned-ipa.py \
-            --app "$APP_PATH" \
-            --ipa "$IPA_PATH" \
-            --app-name "$APP_NAME" \
-            --bundle-id "$BUNDLE_ID" \
-            --version "$APP_VERSION" \
-            --build-number "$BUILD_NUMBER" \
-            --sdkroot "$DISCOVERED_SDKROOT"
+            python3 Scripts/validate-unsigned-ipa.py \
+              --app "$APP_PATH" \
+              --ipa "$IPA_PATH" \
+              --app-name "$APP_NAME" \
+              --bundle-id "$BUNDLE_ID" \
+              --version "$APP_VERSION" \
+              --build-number "$BUILD_NUMBER" \
+              --sdkroot "$DISCOVERED_SDKROOT"
+          } 2>&1 | tee build/ios-package-validation.log
 
       - name: Upload iOS build log on failure
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: JoyConColorStudio-iOS-Build-Log
-          path: build/ios-device-build.log
+          path: |
+            build/ios-device-build.log
+            build/ios-package-validation.log
           if-no-files-found: ignore
           retention-days: 7
 
