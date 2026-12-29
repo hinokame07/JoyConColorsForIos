@@ -37,6 +37,12 @@ final class JoyCon2ProtocolTests: XCTestCase {
 
     func testSameExceptColorsDetectsChangesOutsideColorBytes() throws {
         var original = [UInt8](repeating: 0, count: JoyCon2Protocol.factoryLength)
+        let serial = Array("ABCD1234".utf8)
+        original.replaceSubrange(2..<(2 + serial.count), with: serial)
+        original[0x12] = 0x7E
+        original[0x13] = 0x05
+        original[0x14] = 0x67
+        original[0x15] = 0x20
         original[0x18] = 5
         let changed = original
         let changedColors = try JoyCon2Protocol.replacingColors(
