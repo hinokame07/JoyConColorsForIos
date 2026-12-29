@@ -120,8 +120,12 @@ def main() -> None:
     require(dt_sdk.startswith("iphoneos"), f"Info.plist SDK is iPhoneOS: {info.get('DTSDKName')}")
     require("iphoneos" in sdkroot and "simulator" not in sdkroot, f"Xcode SDKROOT is iPhoneOS: {args.sdkroot}")
 
-    lipo = run(["xcrun", "lipo", "-verify_arch", "arm64", str(executable)])
-    require(lipo.returncode == 0, "main Mach-O contains arm64 architecture")
+    lipo = run(["xcrun", "lipo", "-archs", str(executable)])
+    architectures = lipo.stdout.split()
+    require(
+        lipo.returncode == 0 and "arm64" in architectures,
+        f"main Mach-O contains arm64 architecture (reported: {lipo.stdout.strip() or 'none'})",
+    )
 
     vtool = run(["xcrun", "vtool", "-show-build", str(executable)])
     is_device_platform = bool(re.search(r"\bplatform\s+IOS\b", vtool.stdout, re.IGNORECASE))
