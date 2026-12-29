@@ -1,0 +1,108 @@
+name: iOS Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test (iOS Simulator)
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Show Xcode environment
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen version
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Find an available iPhone simulator
+        id: simulator
+        shell: bash
+        run: |
+          DEVICE_ID="$(xcrun simctl list devices available --json \
+            | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid // empty')"
+
+          if [[ -z "$DEVICE_ID" ]]; then
+            echo "Nenhum simulador iPhone disponível na imagem do runner." >&2
+            xcrun simctl list devices available
+            exit 1
+          fi
+
+          echo "udid=$DEVICE_ID" >> "$GITHUB_OUTPUT"
+          echo "Usando simulador: $DEVICE_ID"
+
+      - name: Build for iOS Simulator
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project JoyConColorStudio.xcodeproj \
+            -scheme JoyConColorStudio \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/JoyConDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Run unit tests
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project JoyConColorStudio.xcodeproj \
+            -scheme JoyConColorStudio \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
+            -derivedDataPath "$RUNNER_TEMP/JoyConDerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/JoyConColorStudio.xcresult" \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
+      - name: Package simulator app
+        if: success()
+        run: |
+          APP_PATH="$RUNNER_TEMP/JoyConDerivedData/Build/Products/Debug-iphonesimulator/JoyConColorStudio.app"
+          test -d "$APP_PATH"
+          mkdir -p "$RUNNER_TEMP/artifacts"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$APP_PATH" \
+            "$RUNNER_TEMP/artifacts/JoyConColorStudio-iOS-Simulator.app.zip"
+
+      - name: Upload simulator app
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: JoyConColorStudio-iOS-Simulator
+          path: ${{ runner.temp }}/artifacts/JoyConColorStudio-iOS-Simulator.app.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload XCTest result bundle
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: JoyConColorStudio-XCTest-Results
+          path: ${{ runner.temp }}/JoyConColorStudio.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
